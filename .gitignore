@@ -1,0 +1,26 @@
+# Build output
+build/
+out/
+*.exe
+*.o
+*.obj
+
+# Dependencies
+node_modules/
+server/node_modules/
+
+# Local config / secrets (use config.json.template instead)
+config.txt
+.env
+*.local
+
+# Test artifacts
+capture.h264
+decoded.bgra
+server/test-live.js
+
+# OS / editor
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/
