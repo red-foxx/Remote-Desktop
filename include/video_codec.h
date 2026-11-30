@@ -66,7 +66,11 @@ public:
     void flush();
 
 private:
-    bool receiveFrames(std::vector<uint8_t>& bgra, int& width, int& height);
+    // receiveFrames: 1 = frame produced, 0 = need more input, -1 = decoder error
+    int receiveFrames(std::vector<uint8_t>& bgra, int& width, int& height);
+    bool openDecoderContext(bool softwareOnly);
+    void reopenSoftware();
+    void noteDecodeError();
 
     AVCodecContext* context_;
     AVFrame* frame_;
@@ -75,6 +79,8 @@ private:
     SwsContext* scaler_;
     int width_;
     int height_;
+    int consecutiveErrors_;
+    bool softwareFallback_;
 };
 
 class VideoDecoderFFmpeg {

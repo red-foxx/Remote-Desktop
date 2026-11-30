@@ -25,6 +25,7 @@
 
 #ifdef _WIN32
 #include <conio.h>
+#include <windows.h>
 #endif
 
 namespace {
@@ -35,6 +36,40 @@ constexpr int TARGET_RENDER_FRAME_MS = 1000 / 60;
 constexpr int REACHABILITY_TIMEOUT_MS = 12000;
 
 bool sdlInitialized = false;
+
+// Adds an inbound UDP firewall rule for this executable so hole punching
+// works without a manual firewall prompt. Requires admin rights; silently
+// skips when the rule already exists or elevation is missing.
+void ensureFirewallRule() {
+#ifdef _WIN32
+    char exePath[MAX_PATH] = {};
+    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) == 0) return;
+
+    // Check whether the rule already exists.
+    bool exists = false;
+    if (FILE* check = _popen("netsh advfirewall firewall show rule name=\"RemoteDesktopCLI\"", "r")) {
+        char line[512];
+        while (std::fgets(line, sizeof(line), check)) {
+            if (std::strstr(line, "RemoteDesktopCLI")) { exists = true; break; }
+        }
+        _pclose(check);
+    }
+    if (exists) return;
+
+    const std::string cmd = std::string(
+        "netsh advfirewall firewall add rule name=\"RemoteDesktopCLI\" "
+        "dir=in action=allow protocol=UDP program=\"") + exePath + "\"";
+    if (std::system(cmd.c_str()) == 0) {
+        std::cout << "[INFO] Added Windows Firewall rule for UDP (RemoteDesktopCLI)." << std::endl;
+    } else {
+        std::cout << "[WARN] Could not add firewall rule (needs admin). If P2P fails, "
+                     "run this once in an admin terminal:" << std::endl;
+        std::cout << "       netsh advfirewall firewall add rule name=\"RemoteDesktopCLI\" "
+                     "dir=in action=allow protocol=UDP program=\"" << exePath << "\""
+                  << std::endl;
+    }
+#endif
+}
 
 void printBanner() {
     std::cout << "  ____    ___   _  __  _   _      _       ___   " << std::endl;
@@ -550,6 +585,7 @@ extern "C" int main(int argc, char* argv[]) {
 
     AppConfig config;
     if (!prepareConfig(config)) return 1;
+    ensureFirewallRule();
 
     bool appRunning = true;
     while (appRunning) {

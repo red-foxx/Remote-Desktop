@@ -229,7 +229,8 @@ void VideoEncoderFFmpeg::closeEncoder() {
 
 VideoDecoderStream::VideoDecoderStream()
     : context_(nullptr), frame_(nullptr), cpuFrame_(nullptr), packet_(nullptr),
-      scaler_(nullptr), width_(0), height_(0) {}
+      scaler_(nullptr), width_(0), height_(0),
+      consecutiveErrors_(0), softwareFallback_(false) {}
 
 VideoDecoderStream::~VideoDecoderStream() {
     flush();
@@ -240,40 +241,70 @@ VideoDecoderStream::~VideoDecoderStream() {
     avcodec_free_context(&context_);
 }
 
+bool VideoDecoderStream::openDecoderContext(bool softwareOnly) {
+    if (!softwareOnly) {
+        const char* candidates[] = {"h264_cuvid", "h264_qsv", "h264_amf"};
+        for (const char* name : candidates) {
+            const AVCodec* codec = avcodec_find_decoder_by_name(name);
+            if (!codec || codec->id != AV_CODEC_ID_H264) continue;
+            AVCodecContext* candidate = avcodec_alloc_context3(codec);
+            if (candidate && avcodec_open2(candidate, codec, nullptr) >= 0) {
+                context_ = candidate;
+                std::cout << "[INFO] Using hardware H.264 decoder: " << codec->name << "." << std::endl;
+                return true;
+            }
+            avcodec_free_context(&candidate);
+        }
+    }
+    const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    if (!codec) return false;
+    context_ = avcodec_alloc_context3(codec);
+    if (!context_ || avcodec_open2(context_, codec, nullptr) < 0) {
+        avcodec_free_context(&context_);
+        return false;
+    }
+    std::cout << "[INFO] Using software H.264 decoder: " << codec->name << "." << std::endl;
+    return true;
+}
+
 bool VideoDecoderStream::open() {
-    const char* candidates[] = {"h264_cuvid", "h264_qsv", "h264_amf"};
-    for (const char* name : candidates) {
-        const AVCodec* codec = avcodec_find_decoder_by_name(name);
-        if (!codec || codec->id != AV_CODEC_ID_H264) continue;
-        AVCodecContext* candidate = avcodec_alloc_context3(codec);
-        if (candidate && avcodec_open2(candidate, codec, nullptr) >= 0) {
-            context_ = candidate;
-            std::cout << "[INFO] Using hardware H.264 decoder: " << codec->name << "." << std::endl;
-            break;
-        }
-        avcodec_free_context(&candidate);
-    }
-    if (!context_) {
-        const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
-        if (!codec) return false;
-        context_ = avcodec_alloc_context3(codec);
-        if (!context_ || avcodec_open2(context_, codec, nullptr) < 0) {
-            avcodec_free_context(&context_);
-            return false;
-        }
-        std::cout << "[INFO] Using software H.264 decoder: " << codec->name << "." << std::endl;
-    }
+    if (!openDecoderContext(false)) return false;
     frame_ = av_frame_alloc();
     cpuFrame_ = av_frame_alloc();
     packet_ = av_packet_alloc();
     return frame_ && cpuFrame_ && packet_;
 }
 
-bool VideoDecoderStream::receiveFrames(std::vector<uint8_t>& bgra, int& width, int& height) {
+void VideoDecoderStream::noteDecodeError() {
+    ++consecutiveErrors_;
+    // Some hardware decoders (e.g. h264_qsv inside VMs) open fine but fail
+    // on every frame. After enough errors, switch to the software decoder.
+    if (!softwareFallback_ && consecutiveErrors_ >= 30) {
+        reopenSoftware();
+    }
+}
+
+void VideoDecoderStream::reopenSoftware() {
+    softwareFallback_ = true;
+    consecutiveErrors_ = 0;
+    avcodec_free_context(&context_);
+    context_ = nullptr;
+    if (scaler_) { sws_freeContext(scaler_); scaler_ = nullptr; }
+    width_ = 0;
+    height_ = 0;
+    av_frame_unref(frame_);
+    av_frame_unref(cpuFrame_);
+    if (openDecoderContext(true)) {
+        std::cout << "[WARN] Hardware decoder failed; switched to software decoding."
+                  << std::endl;
+    }
+}
+
+int VideoDecoderStream::receiveFrames(std::vector<uint8_t>& bgra, int& width, int& height) {
     while (true) {
         const int result = avcodec_receive_frame(context_, frame_);
-        if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) return false;
-        if (result < 0) return false;
+        if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) return 0;
+        if (result < 0) return -1;
 
         AVFrame* source = frame_;
         if (frame_->hw_frames_ctx) {
@@ -298,7 +329,7 @@ bool VideoDecoderStream::receiveFrames(std::vector<uint8_t>& bgra, int& width, i
             height_ = h;
             if (!scaler_) {
                 av_frame_unref(frame_);
-                return false;
+                return -1;
             }
         }
         bgra.resize(static_cast<size_t>(w) * h * 4);
@@ -307,12 +338,12 @@ bool VideoDecoderStream::receiveFrames(std::vector<uint8_t>& bgra, int& width, i
         if (sws_scale(scaler_, source->data, source->linesize, 0, h,
                       dest, destStride) != h) {
             av_frame_unref(frame_);
-            return false;
+            return -1;
         }
         width = w;
         height = h;
         av_frame_unref(frame_);
-        return true;
+        return 1;
     }
 }
 
@@ -324,8 +355,17 @@ bool VideoDecoderStream::decodePacket(const uint8_t* data, size_t size,
     std::memcpy(packet_->data, data, size);
     const int sendResult = avcodec_send_packet(context_, packet_);
     av_packet_unref(packet_);
-    if (sendResult < 0 && sendResult != AVERROR(EAGAIN)) return false;
-    return receiveFrames(bgra, width, height);
+    if (sendResult < 0 && sendResult != AVERROR(EAGAIN)) {
+        noteDecodeError();
+        return false;
+    }
+    const int recvResult = receiveFrames(bgra, width, height);
+    if (recvResult < 0) {
+        noteDecodeError();
+        return false;
+    }
+    if (recvResult > 0) consecutiveErrors_ = 0;
+    return recvResult > 0;
 }
 
 void VideoDecoderStream::flush() {
@@ -333,7 +373,7 @@ void VideoDecoderStream::flush() {
     avcodec_send_packet(context_, nullptr);
     std::vector<uint8_t> discard;
     int w = 0, h = 0;
-    while (receiveFrames(discard, w, h)) {}
+    while (receiveFrames(discard, w, h) > 0) {}
 }
 
 VideoDecoderFFmpeg::VideoDecoderFFmpeg() = default;
