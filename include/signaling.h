@@ -8,8 +8,9 @@
 #include <string>
 
 struct PeerEndpoint {
-    std::string address;   // IP address observed by the signaling server
-    uint16_t udpPort = 0;  // UDP port the peer asked us to punch toward
+    std::string address;       // public IP observed/reported via signaling
+    std::string localAddress;  // peer's LAN IP (same-NAT direct connect)
+    uint16_t udpPort = 0;      // UDP port the peer asked us to punch toward
 
     bool valid() const { return !address.empty() && udpPort != 0; }
 };
@@ -37,6 +38,7 @@ public:
     // server generates the PIN. publicIp is this machine's public IP used
     // for UDP hole punching (may be empty if undiscoverable).
     bool registerHost(uint16_t udpPort, const std::string& publicIp,
+                      const std::string& localIp,
                       std::string& pin, std::string& error);
     // Blocks until a client_request arrives (or the socket closes).
     bool waitForClientRequest(ClientRequest& request, std::string& error);
@@ -50,6 +52,7 @@ public:
     // host_details (approved) or an error/rejection arrives.
     bool connectAsClient(const std::string& pin, uint16_t udpPort,
                          const std::string& publicIp,
+                         const std::string& localIp,
                          PeerEndpoint& host, std::string& error);
 
 private:
@@ -72,6 +75,10 @@ private:
 // Returns this machine's public IP via https://api.ipify.org.
 // Override with the REMOTE_DESKTOP_PUBLIC_IP environment variable.
 bool discoverPublicIp(std::string& ip, std::string& error);
+
+// Returns this machine's LAN IP (e.g. 192.168.x.x) via a UDP connect trick.
+// Empty string if undetectable.
+std::string discoverLocalIp();
 
 // Binds a temporary UDP socket to obtain a free local port for hole punching.
 uint16_t findFreeUdpPort();

@@ -306,10 +306,12 @@ bool SignalingClient::waitForType(const char* wantedType, std::string& json,
 // ---------- Host flow ----------
 
 bool SignalingClient::registerHost(uint16_t udpPort, const std::string& publicIp,
+                                   const std::string& localIp,
                                    std::string& pin, std::string& error) {
     const std::string msg = "{\"type\":\"register_host\",\"udpPort\":" +
                             std::to_string(udpPort) +
-                            ",\"publicIp\":\"" + publicIp + "\"}";
+                            ",\"publicIp\":\"" + publicIp +
+                            "\",\"localIp\":\"" + localIp + "\"}";
     if (!sendJson(msg, error)) return false;
 
     std::string json;
@@ -337,6 +339,7 @@ bool SignalingClient::waitForClientRequest(ClientRequest& request,
         return false;
     }
     request.peer.udpPort = static_cast<uint16_t>(port);
+    jsonStringField(json, "localAddress", request.peer.localAddress);  // optional
     return true;
 }
 
@@ -360,6 +363,7 @@ bool SignalingClient::waitForClientConnected(PeerEndpoint& peer,
         return false;
     }
     peer.udpPort = static_cast<uint16_t>(port);
+    jsonStringField(json, "localAddress", peer.localAddress);  // optional
     return true;
 }
 
@@ -367,10 +371,12 @@ bool SignalingClient::waitForClientConnected(PeerEndpoint& peer,
 
 bool SignalingClient::connectAsClient(const std::string& pin, uint16_t udpPort,
                                       const std::string& publicIp,
+                                      const std::string& localIp,
                                       PeerEndpoint& host, std::string& error) {
     const std::string msg = "{\"type\":\"connect_client\",\"pin\":\"" + pin +
                             "\",\"udpPort\":" + std::to_string(udpPort) +
-                            ",\"publicIp\":\"" + publicIp + "\"}";
+                            ",\"publicIp\":\"" + publicIp +
+                            "\",\"localIp\":\"" + localIp + "\"}";
     if (!sendJson(msg, error)) return false;
 
     // Wait through waiting_for_host until host_details or a terminal message.
@@ -386,6 +392,7 @@ bool SignalingClient::connectAsClient(const std::string& pin, uint16_t udpPort,
                 return false;
             }
             host.udpPort = static_cast<uint16_t>(port);
+            jsonStringField(json, "localAddress", host.localAddress);  // optional
             return true;
         }
         if (type == "request_rejected") {
@@ -441,6 +448,33 @@ bool discoverPublicIp(std::string& ip, std::string& error) {
         return false;
     }
     return true;
+}
+
+// Returns the LAN IP of the default outbound interface without sending
+// any traffic (UDP connect to a public IP only selects the route).
+std::string discoverLocalIp() {
+    const int sock = static_cast<int>(socket(AF_INET, SOCK_DGRAM, 0));
+    if (sock < 0) return {};
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(80);
+    inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
+    std::string ip;
+    if (connect(sock, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) == 0) {
+        sockaddr_in local{};
+        socklen_t len = sizeof(local);
+        if (getsockname(sock, reinterpret_cast<sockaddr*>(&local), &len) == 0) {
+            char buf[INET_ADDRSTRLEN] = {};
+            inet_ntop(AF_INET, &local.sin_addr, buf, sizeof(buf));
+            ip = buf;
+        }
+    }
+#ifdef _WIN32
+    closesocket(sock);
+#else
+    ::close(sock);
+#endif
+    return ip;
 }
 
 uint16_t findFreeUdpPort() {

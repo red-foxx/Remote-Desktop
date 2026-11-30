@@ -185,6 +185,7 @@ export function createSignalingServer({
           // Prefer the public IP the app discovered itself; the socket
           // address is unreliable behind Render/Cloudflare proxies.
           hostAddress: validIp(message.publicIp) ? message.publicIp : address,
+          hostLocalIp: validIp(message.localIp) ? message.localIp : null,
           hostUdpPort: message.udpPort,
           createdAt,
           expiresAt: createdAt + sessionTtlMs,
@@ -219,6 +220,7 @@ export function createSignalingServer({
         session.pendingClient = {
           socket,
           address: validIp(message.publicIp) ? message.publicIp : address,
+          localIp: validIp(message.localIp) ? message.localIp : null,
           udpPort: message.udpPort,
           requestId,
         };
@@ -228,6 +230,7 @@ export function createSignalingServer({
           type: 'client_request',
           requestId,
           observedSignalAddress: session.pendingClient.address,
+          localAddress: session.pendingClient.localIp,
           udpPort: message.udpPort,
         });
         return;
@@ -258,11 +261,13 @@ export function createSignalingServer({
         send(pending.socket, {
           type: 'host_details',
           observedSignalAddress: ownedSession.hostAddress,
+          localAddress: ownedSession.hostLocalIp,
           udpPort: ownedSession.hostUdpPort,
         });
         send(socket, {
           type: 'client_connected',
           observedSignalAddress: pending.address,
+          localAddress: pending.localIp,
           udpPort: pending.udpPort,
         });
         publishSessionList();

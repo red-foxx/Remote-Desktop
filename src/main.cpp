@@ -111,6 +111,19 @@ bool establishP2P(KcpChannel& channel, const PeerEndpoint& peer,
     return false;
 }
 
+// When both peers share the same public IP they sit behind the same NAT/LAN;
+// prefer the peer's LAN address for a direct connection (public-IP hole
+// punching often fails due to NAT hairpin restrictions).
+PeerEndpoint selectPeerEndpoint(const PeerEndpoint& peer,
+                                const std::string& myPublicIp) {
+    PeerEndpoint out = peer;
+    if (!peer.localAddress.empty() && !myPublicIp.empty() &&
+        peer.address == myPublicIp) {
+        out.address = peer.localAddress;
+    }
+    return out;
+}
+
 // ============================ HOST ============================
 
 void hostMode(const AppConfig& config) {
@@ -122,6 +135,8 @@ void hostMode(const AppConfig& config) {
         return;
     }
     const std::string publicIp = printLocalEndpoints(udpPort);
+    const std::string localIp = discoverLocalIp();
+    if (!localIp.empty()) std::cout << "LAN IP: " << localIp << std::endl;
 
     SignalingClient signaling(config.apiUrl);
     std::string error;
@@ -131,7 +146,7 @@ void hostMode(const AppConfig& config) {
     }
 
     std::string pin;
-    if (!signaling.registerHost(udpPort, publicIp, pin, error)) {
+    if (!signaling.registerHost(udpPort, publicIp, localIp, pin, error)) {
         std::cerr << "[ERROR] Host registration failed: " << error << std::endl;
         signaling.disconnect();
         return;
@@ -188,7 +203,12 @@ void hostMode(const AppConfig& config) {
     std::cout << "============================================" << std::endl;
 
     KcpChannel channel;
-    if (!establishP2P(channel, peer, udpPort)) {
+    const PeerEndpoint effectivePeer = selectPeerEndpoint(peer, publicIp);
+    if (effectivePeer.address != peer.address) {
+        std::cout << "[INFO] Same public IP detected - using LAN address "
+                  << effectivePeer.address << std::endl;
+    }
+    if (!establishP2P(channel, effectivePeer, udpPort)) {
         signaling.disconnect();
         return;
     }
@@ -310,6 +330,8 @@ void clientMode(const AppConfig& config) {
         return;
     }
     const std::string publicIp = printLocalEndpoints(udpPort);
+    const std::string localIp = discoverLocalIp();
+    if (!localIp.empty()) std::cout << "LAN IP: " << localIp << std::endl;
 
     SignalingClient signaling(config.apiUrl);
     std::string error;
@@ -320,7 +342,7 @@ void clientMode(const AppConfig& config) {
 
     std::cout << "Requesting connection to session " << pin << "..." << std::endl;
     PeerEndpoint host;
-    if (!signaling.connectAsClient(pin, udpPort, publicIp, host, error)) {
+    if (!signaling.connectAsClient(pin, udpPort, publicIp, localIp, host, error)) {
         std::cerr << "[ERROR] " << error << std::endl;
         signaling.disconnect();
         return;
@@ -334,7 +356,12 @@ void clientMode(const AppConfig& config) {
     std::cout << "============================================" << std::endl;
 
     KcpChannel channel;
-    if (!establishP2P(channel, host, udpPort)) {
+    const PeerEndpoint effectiveHost = selectPeerEndpoint(host, publicIp);
+    if (effectiveHost.address != host.address) {
+        std::cout << "[INFO] Same public IP detected - using LAN address "
+                  << effectiveHost.address << std::endl;
+    }
+    if (!establishP2P(channel, effectiveHost, udpPort)) {
         signaling.disconnect();
         return;
     }
